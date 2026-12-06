@@ -22,6 +22,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from winsrc import WinSource  # ESD or ISO media (local change)
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 ESD = WORK / "downloads" / "Win11_24H2_ARM64_en-us.esd"
@@ -349,9 +352,9 @@ reg import X:\Windows\System32\opt_soft.reg >> "%LOGFILE%" 2>&1
 reg unload HKLM\OFFSOFT >> "%LOGFILE%" 2>&1
 reg unload HKLM\OFFSYS >> "%LOGFILE%" 2>&1
 
-echo [4/5] Applying zero-blur instant-UI settings to Ammaar and Default user hives... >> "%LOGFILE%"
-if exist "%WINDRV%\Users\Ammaar\NTUSER.DAT" (
-    reg load HKLM\OFFUSR "%WINDRV%\Users\Ammaar\NTUSER.DAT" >> "%LOGFILE%" 2>&1
+echo [4/5] Applying zero-blur instant-UI settings to Mike and Default user hives... >> "%LOGFILE%"
+if exist "%WINDRV%\Users\Mike\NTUSER.DAT" (
+    reg load HKLM\OFFUSR "%WINDRV%\Users\Mike\NTUSER.DAT" >> "%LOGFILE%" 2>&1
     reg import X:\Windows\System32\opt_usr.reg >> "%LOGFILE%" 2>&1
     reg unload HKLM\OFFUSR >> "%LOGFILE%" 2>&1
 )
@@ -447,7 +450,7 @@ def build_opt_winpe():
         stage = WORK / "_stage_opt_pe"
         shutil.rmtree(stage, ignore_errors=True)
         stage.mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "extract", ESD, "1", "/efi", "/boot", "/bootmgr.efi", f"--dest-dir={stage}"])
+        SRC.extract_boot_files(stage)
         for item in stage.iterdir():
             dest = pe_root / item.name
             if item.is_dir():
@@ -457,7 +460,7 @@ def build_opt_winpe():
 
         boot_wim = pe_root / "sources" / "boot.wim"
         boot_wim.parent.mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "export", ESD, "2", boot_wim, "--compress=none", "--boot"])
+        SRC.export_winpe(boot_wim, "none")
 
         files = {
             "startnet.cmd": STARTNET_CMD,
@@ -530,8 +533,8 @@ def run_winpe_optimizer():
 def main():
     if not SRC_IMG.exists():
         sys.exit(f"Missing {SRC_IMG}")
-    if not ESD.exists():
-        sys.exit(f"Missing {ESD}")
+    global SRC
+    SRC = WinSource(WORK, ESD)
     if not WINVM.exists():
         sys.exit(f"Missing {WINVM}")
 

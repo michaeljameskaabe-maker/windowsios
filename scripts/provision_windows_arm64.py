@@ -14,6 +14,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from winsrc import WinSource  # ESD or ISO media (local change)
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 WINVM = ROOT / "build" / "winvm"
@@ -138,10 +141,10 @@ PANTHER_UNATTEND_XML = r"""<?xml version="1.0" encoding="utf-8"?>
               <Value></Value>
               <PlainText>true</PlainText>
             </Password>
-            <Description>Ammaar</Description>
-            <DisplayName>Ammaar</DisplayName>
+            <Description>Mike</Description>
+            <DisplayName>Mike</DisplayName>
             <Group>Administrators</Group>
-            <Name>Ammaar</Name>
+            <Name>Mike</Name>
           </LocalAccount>
         </LocalAccounts>
       </UserAccounts>
@@ -151,7 +154,7 @@ PANTHER_UNATTEND_XML = r"""<?xml version="1.0" encoding="utf-8"?>
           <PlainText>true</PlainText>
         </Password>
         <Enabled>true</Enabled>
-        <Username>Ammaar</Username>
+        <Username>Mike</Username>
       </AutoLogon>
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
@@ -185,7 +188,7 @@ def make_custom_boot_wim(dest_boot_wim: Path):
     dest_boot_wim.parent.mkdir(parents=True, exist_ok=True)
     if dest_boot_wim.exists():
         dest_boot_wim.unlink()
-    run(["/opt/homebrew/bin/wimlib-imagex", "export", ESD, "2", dest_boot_wim, "--compress=LZX", "--boot"])
+    SRC.export_winpe(dest_boot_wim, "LZX")
     snet = WORK / "startnet.cmd"
     unat = WORK / "unattend_panther.xml"
     snet.write_text(STARTNET_CMD.replace("\n", "\r\n"), encoding="utf-8")
@@ -208,7 +211,10 @@ def build_two_partition_installer():
     print("Building 2-partition GPT installer (FAT32 WinPE + ExFAT unsplit install.wim)...", flush=True)
     INST_IMG.unlink(missing_ok=True)
     with open(INST_IMG, "wb") as f:
-        f.truncate(6400 * 1024 * 1024)
+        # Local change: upstream's 6400 MiB fits the 24H2 ESD's Pro image, but build 26300's Pro
+        # (14 GiB of data) exports to ~6.5 GB LZX and overflowed the ~5.4 GB ExFAT partition.
+        # Sparse file, so the extra size costs nothing until used. Override with WINIOS_INSTALLER_MB.
+        f.truncate(int(os.environ.get("WINIOS_INSTALLER_MB", "9600")) * 1024 * 1024)
 
     out = subprocess.check_output(["hdiutil", "attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", str(INST_IMG)], text=True)
     whole_disk = out.strip().splitlines()[0].split()[0]
@@ -228,7 +234,7 @@ def build_two_partition_installer():
         stage_pe = WORK / "stage_pe_v4"
         shutil.rmtree(stage_pe, ignore_errors=True)
         stage_pe.mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "extract", ESD, "1", "/efi", "/boot", "/bootmgr.efi", f"--dest-dir={stage_pe}"])
+        SRC.extract_boot_files(stage_pe)
         for item in stage_pe.iterdir():
             dest = pe_root / item.name
             if item.is_dir():
@@ -241,7 +247,7 @@ def build_two_partition_installer():
 
         # Export unsplit Windows 11 Pro (Index 6) directly onto ExFAT WINWIM!
         (wim_root / "sources").mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "export", ESD, "6", wim_root / "sources" / "install.wim", "--compress=LZX"])
+        SRC.export_install(wim_root / "sources" / "install.wim")
     finally:
         subprocess.run(["hdiutil", "detach", whole_disk], check=False)
 
@@ -292,9 +298,9 @@ def run_winvm_phase(phase_name: str, extra_args: list[str], screen_png: Path, ma
 
 
 def main():
+    global SRC
     WORK.mkdir(parents=True, exist_ok=True)
-    if not ESD.exists():
-        sys.exit(f"Missing {ESD}")
+    SRC = WinSource(WORK, ESD)
     if not WINVM.exists():
         sys.exit(f"Missing {WINVM}")
 
@@ -312,7 +318,7 @@ def main():
     run_winvm_phase("phase1_dism", ["--disk1", str(INST_IMG)], WORK / "prov_phase1.png", max_minutes=40)
     shutil.copyfile(VARS_FD, WORK / "vars_post_dism.fd")
 
-    # Phase 2: Boot installed Windows 11 Pro ARM64 -> specialize -> reboot -> oobeSystem -> AutoLogon Ammaar -> clean shutdown
+    # Phase 2: Boot installed Windows 11 Pro ARM64 -> specialize -> reboot -> oobeSystem -> AutoLogon Mike -> clean shutdown
     run_winvm_phase("phase2_oobe", [], WORK / "prov_phase2.png", max_minutes=60)
     shutil.copyfile(VARS_FD, WORK / "vars_clean.fd")
     print("SUCCESS: Windows 11 Pro ARM64 provisioned and cleanly shut down!", flush=True)
