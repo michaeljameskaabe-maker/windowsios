@@ -7,7 +7,8 @@ from `work/windows11.img` using offline WinPE DISM + offline Registry Hive surge
 Eliminates:
   - 35+ inbox UWP consumer bloat apps + Widgets WebView2 (`Client.WebExperience`)
   - Windows Defender real-time AV (`MsMpEng.exe`, `WdFilter.sys`, `Sense`, `SecurityHealthService`)
-  - Windows Update / Store background auto-updaters (`TiWorker.exe`, `UsoSvc`, `wuauserv`, `DoSvc`)
+  - Windows Update / Store background auto-updaters (`TiWorker.exe`, `UsoSvc`, `wuauserv`); `DoSvc` is
+    kept (Store downloads need it) with P2P off
   - `SysMain` (Superfetch), `WSearch` (`SearchIndexer.exe`), `DiagTrack` telemetry, `CompatTelRunner`, `WinSAT`
   - KVA Shadow & Spectre MMU page-table trampolines (`FeatureSettingsOverride=3`)
   - CPU-rendered `dwm.exe` Mica/Acrylic Gaussian blur & window/taskbar animations (keeps ClearType crisp fonts!)
@@ -106,15 +107,19 @@ OPT_SYS_REG = r"""Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\WbioSrvc]
 "Start"=dword:00000004
 
-; --- Disable Background Windows Update & Delivery Optimization ---
+; --- Disable Background Windows Update ---
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\wuauserv]
 "Start"=dword:00000004
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\UsoSvc]
 "Start"=dword:00000004
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\WaaSMedicSvc]
 "Start"=dword:00000004
+; Local change: keep Delivery Optimization (Windows default: Automatic, delayed). It is the Microsoft
+; Store's download engine - disabled, every Store/winget msstore install fails with 0x80004002
+; (E_NOINTERFACE, seen 2026-12-06). P2P is turned off by policy below (DODownloadMode=0).
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\DoSvc]
-"Start"=dword:00000004
+"Start"=dword:00000002
+"DelayedAutostart"=dword:00000001
 
 ; --- Disable Xbox Background Services ---
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\XblAuthManager]
@@ -154,6 +159,9 @@ OPT_SOFT_REG = r"""Windows Registry Editor Version 5.00
 
 [HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\WindowsStore]
 "AutoDownload"=dword:00000002
+; Delivery Optimization: plain HTTP downloads from Microsoft only, no peer-to-peer upload/download
+[HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\Windows\DeliveryOptimization]
+"DODownloadMode"=dword:00000000
 
 ; --- Disable Cloud Content, Consumer App Silent Installs, Widgets, Copilot, Telemetry ---
 [HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\Windows\CloudContent]
