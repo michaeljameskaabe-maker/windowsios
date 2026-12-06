@@ -1,32 +1,35 @@
 #!/bin/bash
-# Keep the free-Apple-ID-signed WindowsiOS app from expiring (free provisioning profiles last 7 days).
+# Keep the free-Apple-ID-signed apps from expiring (free provisioning profiles last 7 days):
+#   - WindowsiOS (com.example.windowsios), built from ~/Developer/WindowsiOS
+#   - StikDebug  (com.example.stikdebug), the on-phone JIT enabler, built from ~/Developer/StikDebug
 #
 # Run by the LaunchAgent ~/Library/LaunchAgents/local.windowsios.refresh.plist every 3 hours.
-# Each run:
-#   1. Reads the expiry of the profile last installed on the phone (state file below). If more than
-#      REFRESH_DAYS days remain, it exits (nothing to do).
-#   2. Checks the iPhone is reachable (cable or Wi-Fi pairing) - otherwise exits and tries next time.
-#   3. Checks the app is NOT running - reinstalling would kill the Windows VM without a clean
-#      shutdown - otherwise exits and tries next time.
+# For each app, each run:
+#   1. Reads the expiry of the profile last installed on the phone (state file). If more than
+#      REFRESH_DAYS days remain, nothing to do for that app.
+#   2. Checks the iPhone is reachable (cable or Wi-Fi pairing) - otherwise tries next time.
+#   3. Checks the app is NOT running - reinstalling WindowsiOS would kill the Windows VM without a
+#      clean shutdown - otherwise tries next time.
 #   4. Rebuilds with -allowProvisioningUpdates (Xcode fetches a fresh 7-day profile), installs over
-#      the existing app (its Documents folder - the Windows disk - is kept), verifies the new expiry,
-#      records it, and posts a macOS notification.
+#      the existing app (its Documents folder - Windows disk, StikDebug pairing file - is kept),
+#      verifies the new expiry, records it, and posts a macOS notification.
 # Warns by notification when < 2 days remain and it still hasn't been able to refresh.
 #
 # Manual use:  scripts/refresh_signing.sh            (normal check)
-#              FORCE=1 scripts/refresh_signing.sh    (refresh now regardless of expiry)
+#              FORCE=1 scripts/refresh_signing.sh    (refresh both now regardless of expiry)
 #              DRY_RUN=1 scripts/refresh_signing.sh  (report what it would do, change nothing)
+#              ONLY=stikdebug|windowsios             (limit to one app)
 set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UDID="YOUR-IPHONE-UDID"
-BUNDLE_ID="com.example.windowsios"
+TEAM="YOURTEAMID"
 REFRESH_DAYS="${REFRESH_DAYS:-3}"
-STATE="$HOME/Library/Application Support/WindowsiOS-refresh/installed_profile_expiry"
+STATE_DIR="$HOME/Library/Application Support/WindowsiOS-refresh"
 LOG="$HOME/Library/Logs/WindowsiOS-refresh.log"
-APP="$ROOT/build/DerivedData/Build/Products/Release-iphoneos/WindowsiOS.app"
-mkdir -p "$(dirname "$STATE")" "$(dirname "$LOG")"
+STIK="$HOME/Developer/StikDebug"
+mkdir -p "$STATE_DIR" "$(dirname "$LOG")"
 
 log()    { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; echo "$*"; }
 notify() { osascript -e "display notification \"$1\" with title \"WindowsiOS signing\"" >/dev/null 2>&1 || true; }
@@ -35,42 +38,59 @@ profile_expiry_epoch() {  # $1 = .app ; prints the embedded profile's Expiration
     raw=$(security cms -D -i "$1/embedded.mobileprovision" 2>/dev/null | plutil -extract ExpirationDate raw -o - - 2>/dev/null) || return 1
     date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$raw" +%s 2>/dev/null
 }
+phone_reachable() { xcrun devicectl list devices 2>/dev/null | grep "$UDID" | grep -qiE "connected|available"; }
+app_running()     { xcrun devicectl device info processes --device "$UDID" 2>/dev/null | grep -q "$1"; }
 
-now=$(date +%s)
-exp=$(cat "$STATE" 2>/dev/null || echo 0)
-left=$(( (exp - now) / 3600 ))
-if [ -z "${FORCE:-}" ] && [ "$exp" -gt $(( now + REFRESH_DAYS * 86400 )) ]; then
-    exit 0   # plenty of time left; stay quiet
-fi
-log "check: installed profile expires $(date -r "$exp" '+%a %b %d %H:%M' 2>/dev/null || echo unknown) (${left}h left)"
-[ "$exp" -gt 0 ] && [ "$exp" -lt $(( now + 2 * 86400 )) ] && \
-    notify "App signing expires in ${left}h. Connect the iPhone and close the Windows app so it can refresh."
+build_windowsios() {
+    xcodebuild -project "$ROOT/ios/WindowsiOS.xcodeproj" -scheme WindowsiOS -configuration Release \
+        -destination "id=$UDID" -derivedDataPath "$ROOT/build/DerivedData" -allowProvisioningUpdates build
+}
+build_stikdebug() {   # local clone; App Group entitlement removed (free teams can't register App Groups)
+    xcodebuild -project "$STIK/StikDebug.xcodeproj" -scheme StikDebug -configuration Release \
+        -destination "id=$UDID" -derivedDataPath "$STIK/build/DerivedData" -allowProvisioningUpdates \
+        DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER=com.example.stikdebug CODE_SIGN_STYLE=Automatic build
+}
 
-# 2) phone reachable?
-if ! xcrun devicectl list devices 2>/dev/null | grep "$UDID" | grep -qiE "connected|available"; then
-    log "skip: iPhone not reachable (plug it in or keep it on the same Wi-Fi)"; exit 0
-fi
-# 3) app not running?
-if xcrun devicectl device info processes --device "$UDID" 2>/dev/null | grep -q "WindowsiOS.app/WindowsiOS"; then
-    log "skip: Windows app is running on the phone (shut Windows down and close the app to allow refresh)"; exit 0
-fi
-if [ -n "${DRY_RUN:-}" ]; then log "dry run: would rebuild and reinstall now"; exit 0; fi
+# refresh <label> <state-file> <process-pattern> <build-function> <.app path> <running-hint>
+refresh() {
+    local label=$1 state="$STATE_DIR/$2" proc=$3 build=$4 app=$5 hint=$6
+    local now exp left newexp
+    now=$(date +%s); exp=$(cat "$state" 2>/dev/null || echo 0); left=$(( (exp - now) / 3600 ))
+    if [ -z "${FORCE:-}" ] && [ "$exp" -gt $(( now + REFRESH_DAYS * 86400 )) ]; then return 0; fi
+    log "[$label] check: installed profile expires $(date -r "$exp" '+%a %b %d %H:%M' 2>/dev/null || echo unknown) (${left}h left)"
+    [ "$exp" -gt 0 ] && [ "$exp" -lt $(( now + 2 * 86400 )) ] && \
+        notify "$label signing expires in ${left}h. Connect the iPhone and close $label so it can refresh."
+    if ! phone_reachable; then log "[$label] skip: iPhone not reachable (plug it in or keep it on the same Wi-Fi)"; return 0; fi
+    if app_running "$proc"; then log "[$label] skip: $hint"; return 0; fi
+    if [ -n "${DRY_RUN:-}" ]; then log "[$label] dry run: would rebuild and reinstall now"; return 0; fi
 
-# 4) rebuild (fresh profile), install, verify
-log "refresh: building"
-if ! xcodebuild -project "$ROOT/ios/WindowsiOS.xcodeproj" -scheme WindowsiOS -configuration Release \
-        -destination "id=$UDID" -derivedDataPath "$ROOT/build/DerivedData" -allowProvisioningUpdates \
-        build >> "$LOG" 2>&1; then
-    log "FAILED: xcodebuild (see above; is your Apple ID still signed in to Xcode?)"
-    notify "Refresh failed: build error. See ~/Library/Logs/WindowsiOS-refresh.log"; exit 1
+    log "[$label] refresh: building"
+    if ! $build >> "$LOG" 2>&1; then
+        log "[$label] FAILED: xcodebuild (is your Apple ID still signed in to Xcode?)"
+        notify "$label refresh failed: build error. See ~/Library/Logs/WindowsiOS-refresh.log"; return 1
+    fi
+    newexp=$(profile_expiry_epoch "$app") || { log "[$label] FAILED: could not read new profile expiry"; return 1; }
+    if [ "$newexp" -le $(( now + 5 * 86400 )) ]; then
+        log "[$label] FAILED: built profile expires $(date -r "$newexp") - not a fresh profile"
+        notify "$label refresh failed: no fresh profile"; return 1
+    fi
+    if ! xcrun devicectl device install app --device "$UDID" "$app" >> "$LOG" 2>&1; then
+        log "[$label] FAILED: install"; notify "$label refresh failed: install error. See the log."; return 1
+    fi
+    echo "$newexp" > "$state"
+    log "[$label] OK: reinstalled; signing now valid until $(date -r "$newexp" '+%a %b %d %H:%M')"
+    notify "$label refreshed. Signing valid until $(date -r "$newexp" '+%a %b %d %H:%M')."
+}
+
+rc=0
+if [ "${ONLY:-windowsios}" = windowsios ] || [ -z "${ONLY:-}" ]; then
+    refresh "WindowsiOS" installed_profile_expiry "WindowsiOS.app/WindowsiOS" build_windowsios \
+        "$ROOT/build/DerivedData/Build/Products/Release-iphoneos/WindowsiOS.app" \
+        "Windows app is running on the phone (shut Windows down and close the app to allow refresh)" || rc=1
 fi
-newexp=$(profile_expiry_epoch "$APP") || { log "FAILED: could not read new profile expiry"; exit 1; }
-if [ "$newexp" -le $(( now + 5 * 86400 )) ]; then
-    log "FAILED: built profile expires $(date -r "$newexp") - not a fresh profile"; notify "Refresh failed: no fresh profile"; exit 1
+if [ -d "$STIK" ] && { [ "${ONLY:-stikdebug}" = stikdebug ] || [ -z "${ONLY:-}" ]; }; then
+    refresh "StikDebug" stikdebug_profile_expiry "StikDebug.app/StikDebug" build_stikdebug \
+        "$STIK/build/DerivedData/Build/Products/Release-iphoneos/StikDebug.app" \
+        "StikDebug is open on the phone (close it to allow refresh)" || rc=1
 fi
-if ! xcrun devicectl device install app --device "$UDID" "$APP" >> "$LOG" 2>&1; then
-    log "FAILED: install"; notify "Refresh failed: install error. See the log."; exit 1
-fi
-echo "$newexp" > "$STATE"
-log "OK: reinstalled; signing now valid until $(date -r "$newexp" '+%a %b %d %H:%M')"
-notify "Refreshed. App signing valid until $(date -r "$newexp" '+%a %b %d %H:%M')."
+exit $rc
