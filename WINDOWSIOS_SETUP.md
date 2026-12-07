@@ -1,6 +1,6 @@
 # Windows 11 on iPhone Duo — Setup Log & Runbook
 
-**Session:** 2026-12-05 · **Mac:** `~/Developer/WindowsiOS` (clone of [ammaarreshi/WindowsiOS](https://github.com/ammaarreshi/WindowsiOS) @ `0071d69`)
+**Sessions:** 2026-12-05 to 12-06 · **Mac:** `~/Developer/WindowsiOS` (clone of [ammaarreshi/WindowsiOS](https://github.com/ammaarreshi/WindowsiOS) @ `0071d69`)
 **Phone:** iPhone Duo (`iPhone19,4`, iOS 27.2.1, 512 GB) · UDID `YOUR-IPHONE-UDID` · CoreDevice `YOUR-COREDEVICE-ID`
 **Toolchain:** macOS 27.2.1, Xcode 27.2, Homebrew
 
@@ -16,8 +16,11 @@
 | Internet | Works. NetKVM VirtIO driver installed; tested on the Mac with HTTPS to microsoft.com → `200` |
 | Clock | Shows local Eastern time; the emulated RTC now uses the host's local time |
 | Disk | **128 GB** virtual disk (sparse, so it only uses phone storage as Windows fills it). You extend `C:` in Disk Management |
-| Signing | Free profiles last 7 days. A Mac LaunchAgent refreshes the app automatically (see **Signing refresh**) |
-| Slimming | 35 background services disabled (Defender, Windows Update, Search, telemetry, Xbox). The 25 preinstalled apps were **not** removed |
+| Booting | **Tap the app icon.** StikDebug on the phone enables the JIT anywhere (any Wi-Fi, cellular, airplane mode). The Mac attaches automatically as a fallback when the phone is near it. Windows boots by itself once the JIT is on |
+| Apps | **Microsoft Store and winget installs work.** Delivery Optimization is back on, in HTTP-only mode with no peer-to-peer. Signed in with your Microsoft account |
+| Signing | Free profiles last 7 days, for both WindowsiOS and StikDebug. A Mac LaunchAgent refreshes both automatically (see **Signing refresh**) |
+| Slimming | 34 background services disabled (Defender, Windows Update, Search, telemetry, Xbox). The 25 preinstalled apps were **not** removed |
+| Git | Local branch **`iphone-duo-setup`** (not pushed); `main` is upstream as cloned |
 
 ---
 
@@ -26,10 +29,18 @@
 Run these from `~/Developer/WindowsiOS` on the Mac, with the phone unlocked and either plugged in or paired over Wi-Fi.
 
 ### Start Windows on the phone
+**Tap the "Windows 11" icon.** About 3 s later StikDebug asks to **enable JIT and run a script** for WindowsiOS. Tap **Enable**, switch back, and Windows boots by itself. **LocalDevVPN must be on.** If StikDebug can't help (VPN off, pairing broken), the Mac attaches by itself after 45 s while the phone is on its Wi-Fi or cable. To start it from the Mac directly:
 ```bash
 ./scripts/launch_on_duo.sh YOUR-IPHONE-UDID com.example.windowsios
 ```
-This launches the app paused, attaches LLDB to bless the 384 MiB JIT region and the ledger-exempt RAM, then detaches. **Always start Windows this way.** If you tap the app icon instead, it opens without the JIT and can only offer "Enable JIT".
+
+### Mac auto-attach (fallback JIT)
+```bash
+cat ~/Library/Logs/WindowsiOS-autojit.log                                   # what it did
+launchctl bootout gui/$(id -u)/local.windowsios.autojit           # turn off
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.windowsios.autojit.plist  # turn on
+GRACE=10 scripts/auto_attach_jit.sh                                         # run once by hand, shorter wait
+```
 
 ### See what the phone is doing
 ```bash
@@ -57,9 +68,10 @@ xcrun devicectl device install app --device YOUR-IPHONE-UDID \
 ```
 If you changed C code in `core/`, `host/` or `devices/`, run `make -j8 all ios-lib test-core` first. Then add `clean` before `build`, because Xcode doesn't notice when `libwinvm.a` changes.
 
-### Signing refresh
+### Signing refresh (WindowsiOS + StikDebug)
 ```bash
-FORCE=1 scripts/refresh_signing.sh               # refresh now (Windows must be shut down, app closed)
+FORCE=1 scripts/refresh_signing.sh               # refresh both now (Windows shut down, apps closed)
+FORCE=1 ONLY=stikdebug scripts/refresh_signing.sh   # just one app (stikdebug | windowsios)
 FORCE=1 DRY_RUN=1 scripts/refresh_signing.sh     # show what it would do, change nothing
 cat ~/Library/Logs/WindowsiOS-refresh.log        # history
 launchctl print gui/$(id -u)/local.windowsios.refresh | grep -E "state|last exit"
@@ -76,6 +88,9 @@ xcrun devicectl device copy to --device YOUR-IPHONE-UDID \
 ./scripts/launch_on_duo.sh YOUR-IPHONE-UDID com.example.windowsios
 ```
 Then, in Windows: right-click Start → **Disk Management** → right-click **(C:)** → **Extend Volume** → Next, Next, Finish. The app only ever grows the disk, never shrinks it, and writes the outcome to `Documents/Machines/Win11/grow_disk_result.txt`.
+
+### Updating Store apps
+Windows Update's background services stay off to save memory, so the Store installs apps but won't update them by itself. Open **Microsoft Store → Library → Get updates**, or run `winget upgrade --all` in Terminal.
 
 ### Rebuild the Windows image from scratch (about 15–20 min on the Mac, plus an 8.5 min copy)
 ```bash
@@ -146,6 +161,21 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 - **Wiring:** added `ios/Sources/Assets.xcassets/AppIcon.appiconset` (with dark and tinted appearance entries) and set `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml`. `actool` built it with no warnings.
 - **Installed** after Windows was shut down cleanly; the 128 GB disk was untouched. The signing refresh rebuilds from the same project, so the icon carries over.
 
+### 10. Boot from the home-screen icon
+- **Why it hung:** opened from the icon, the app showed "Waiting for TXM JIT" forever. iOS 26/27 TXM only allows JIT while a debugger is attached (`CS_DEBUGGED`), which no app setting can change. "Enable JIT" opens `stikjit://enable-jit…`, meant for StikDebug, which wasn't installed, and the app checked for a debugger only once.
+- **App patch (`VMViewModel.swift`):** a 1-second watcher. When any debugger is attached it runs the JIT handshake and boots Windows. It asks StikDebug by itself about 3 s after launch, and says so plainly when StikDebug is missing.
+- **Mac fallback (`scripts/auto_attach_jit.sh` + LaunchAgent `local.windowsios.autojit`):** every 15 s, if the app is open and has been waiting at least 45 s, it attaches LLDB and runs `_lldb_txm_jit.py`. Tested by opening the app with no debugger: attached at 18:12:39, JIT on at 18:14:02, desktop at 157 s.
+- **StikDebug on the phone:** built from `~/Developer/StikDebug` as `com.example.stikdebug` under your team. The App Group entitlement was removed, because free teams can't register App Groups; it only affects icon and favourites caches. You installed **LocalDevVPN** from the App Store and paired on the phone (StikDebug → Settings → Pair a Device). It runs on the phone itself, so it works on any network. **Verified:** Windows booted from the icon.
+- **Signing:** `refresh_signing.sh` now keeps both apps signed (WindowsiOS until Dec 12, StikDebug until Dec 13 as of this session).
+
+### 11. Microsoft Store downloads
+- **Symptom:** signed in with a Microsoft account, but apps wouldn't download.
+- **Reproduced on a clone:** `winget install --id 9NKSQGP7F2NH --source msstore` (WhatsApp) failed with `0x80004002` in `MSStoreInstallerHandler`. **Delivery Optimization (`DoSvc`)**, the Store's download engine, was disabled by the slim-down step.
+- **Proved:** after starting `DoSvc`, the same command gave **"Successfully installed"** (WhatsApp 2.2647.101.0).
+- **Pipeline fix:** `optimize_windows_lite.py` keeps `DoSvc` (Automatic, delayed) and adds `DODownloadMode=0` (HTTP from Microsoft, no peer-to-peer). `opt_hive_arm64.c` no longer disables it, and `build/opt_hive_arm64.exe` was rebuilt. `wuauserv`, `UsoSvc` and `WaaSMedicSvc` stay off.
+- **Phone fix (you ran it in Terminal (Admin)):** `sc.exe config DoSvc start= delayed-auto; reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization /v DODownloadMode /t REG_DWORD /d 0 /f; Start-Service DoSvc`. **Verified:** Store installs work.
+- **Note:** the Mac's stored `work/windows11_lite.img` still has `DoSvc` disabled. Rebuild with the scripts, rather than repacking that file, before copying a new image to the phone.
+
 ---
 
 ## Changes to the repo
@@ -156,10 +186,13 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 | `ios/Sources/Assets.xcassets` | **New.** App icon set (Default, Dark, Tinted; 1024 × 1024) |
 | `scripts/winsrc.py` | **New.** ESD/ISO media abstraction |
 | `scripts/provision_windows_arm64.py` | Uses `winsrc`, 9.6 GB installer disk, account Mike |
-| `scripts/optimize_windows_lite.py` | Uses `winsrc`, account Mike |
+| `scripts/optimize_windows_lite.py` | Uses `winsrc`, account Mike, keeps Delivery Optimization (HTTP-only) |
+| `tools/opt_hive_arm64.c` | No longer disables `DoSvc` |
+| `ios/Sources/VMViewModel.swift` | JIT watcher: boots as soon as any debugger attaches; asks StikDebug automatically |
+| `scripts/auto_attach_jit.sh` | **New.** Mac fallback JIT attach (LaunchAgent `local.windowsios.autojit`) |
 | `scripts/inject_netkvm.py` | **New.** NetKVM injection (DISM attempt plus DevicePath/RunOnce fallback) |
 | `scripts/launch_on_duo.sh` | Reads `result.deviceIdentifier`; no hard-coded device |
-| `scripts/refresh_signing.sh` | **New.** Signing auto-refresh |
+| `scripts/refresh_signing.sh` | **New.** Signing auto-refresh for WindowsiOS and StikDebug |
 | `devices/pl031.c` | RTC reports host local time |
 | `ios/Sources/Native/winios_bridge.m` | Grow-disk-on-request before boot |
 | `build/opt_hive_arm64.exe` | Built locally (freestanding ARM64 PE) |
@@ -175,8 +208,10 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 
 ## Known limits and gotchas
 
-- **Tapping the icon doesn't boot Windows.** Launch from the Mac with `launch_on_duo.sh`, which turns on the JIT.
-- **Free signing lasts 7 days.** The LaunchAgent handles it, but it needs the Mac logged in and, before the 7 days run out, the phone reachable with Windows shut down. The $99/year Apple Developer Program gives 1-year profiles instead.
+- **Booting from the icon needs StikDebug's helpers.** LocalDevVPN must be switched on, and the pairing file stays valid only until you change or reset your iPhone passcode. After a passcode change, pair again in StikDebug → Settings → Pair a Device.
+- **Free signing lasts 7 days, for both apps.** The LaunchAgent handles it, but it needs the Mac logged in and, before the 7 days run out, the phone reachable with Windows shut down and both apps closed. The $99/year Apple Developer Program gives 1-year profiles instead.
+- **Free Apple IDs allow 3 sideloaded apps at once;** WindowsiOS and StikDebug use 2.
+- **Store apps don't update by themselves.** Use Store → Library → Get updates, or `winget upgrade --all`.
 - **Build 26300 is newer than what upstream verified (26100).** Everything booted, but offline DISM servicing doesn't work from the ISO's Windows PE.
 - **Security is reduced:** Windows Defender and Windows Update are off. That's upstream's memory-saving design.
 - **Windows isn't activated.** It keeps working; to activate, enter a valid Windows 11 Pro key in Settings → System → Activation.
