@@ -41,3 +41,6 @@ ios/DerivedData/
 __pycache__/
 *.pyc
 .DS_Store
+# Local, per-person settings (device UDID, Apple team, bundle IDs) - see local.env.example
+local.env
+ios/Signing.local.xcconfig

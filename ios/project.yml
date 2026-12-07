@@ -6,12 +6,12 @@ options:
   xcodeVersion: "16.0"
 
 # Local change: upstream signs with the author's team/certificate/profile (7S264298H8,
-# "Apple Development: Ammaar Reshi", "WindowsiOS Duo Dev"), which can't sign on this Mac.
-# Automatic signing lets Xcode create the certificate and profile for your own Apple ID team;
-# pick the team in Signing & Capabilities (or set DEVELOPMENT_TEAM here so regenerating keeps it).
+# "Apple Development: Ammaar Reshi", "WindowsiOS Duo Dev"), which can't sign on another Mac.
+# Automatic signing lets Xcode create the certificate and profile for your own Apple ID team.
+# The team ID and bundle ID come from ios/Signing.xcconfig, which includes the gitignored
+# ios/Signing.local.xcconfig - see that file for the two lines to put there.
 settings:
   base:
-    DEVELOPMENT_TEAM: YOURTEAMID
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "Apple Development"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -57,10 +57,12 @@ targets:
       path: WindowsiOS.entitlements
       properties:
         get-task-allow: true
+    configFiles:                      # DEVELOPMENT_TEAM + PRODUCT_BUNDLE_IDENTIFIER (local addition)
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # local addition: Sources/Assets.xcassets/AppIcon
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.windowsios
         PRODUCT_NAME: WindowsiOS
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "Apple Development"

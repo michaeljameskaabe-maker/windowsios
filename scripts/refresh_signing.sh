@@ -1,7 +1,7 @@
 #!/bin/bash
 # Keep the free-Apple-ID-signed apps from expiring (free provisioning profiles last 7 days):
-#   - WindowsiOS (com.example.windowsios), built from ~/Developer/WindowsiOS
-#   - StikDebug  (com.example.stikdebug), the on-phone JIT enabler, built from ~/Developer/StikDebug
+#   - WindowsiOS ($WINIOS_BUNDLE_ID), built from this repo
+#   - StikDebug  ($STIKDEBUG_BUNDLE_ID), the on-phone JIT enabler, built from $STIKDEBUG_DIR
 #
 # Run by the LaunchAgent ~/Library/LaunchAgents/local.windowsios.refresh.plist every 3 hours.
 # For each app, each run:
@@ -23,12 +23,14 @@ set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-UDID="YOUR-IPHONE-UDID"
-TEAM="YOURTEAMID"
+# Personal values (UDID, team, bundle IDs) come from the gitignored local.env; see local.env.example.
+[ -f "$ROOT/local.env" ] && . "$ROOT/local.env"
+UDID="${WINIOS_UDID:?set WINIOS_UDID in local.env}"
+TEAM="${WINIOS_TEAM_ID:?set WINIOS_TEAM_ID in local.env}"
 REFRESH_DAYS="${REFRESH_DAYS:-3}"
 STATE_DIR="$HOME/Library/Application Support/WindowsiOS-refresh"
 LOG="$HOME/Library/Logs/WindowsiOS-refresh.log"
-STIK="$HOME/Developer/StikDebug"
+STIK="${STIKDEBUG_DIR:-$HOME/Developer/StikDebug}"
 mkdir -p "$STATE_DIR" "$(dirname "$LOG")"
 
 log()    { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; echo "$*"; }
@@ -48,7 +50,7 @@ build_windowsios() {
 build_stikdebug() {   # local clone; App Group entitlement removed (free teams can't register App Groups)
     xcodebuild -project "$STIK/StikDebug.xcodeproj" -scheme StikDebug -configuration Release \
         -destination "id=$UDID" -derivedDataPath "$STIK/build/DerivedData" -allowProvisioningUpdates \
-        DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER=com.example.stikdebug CODE_SIGN_STYLE=Automatic build
+        DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="${STIKDEBUG_BUNDLE_ID:?set STIKDEBUG_BUNDLE_ID in local.env}" CODE_SIGN_STYLE=Automatic build
 }
 
 # refresh <label> <state-file> <process-pattern> <build-function> <.app path> <running-hint>

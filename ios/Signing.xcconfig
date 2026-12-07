@@ -1,0 +1,7 @@
+// Code-signing values for the WindowsiOS target. The real team and bundle ID live in
+// Signing.local.xcconfig (gitignored) so they stay out of the repository; create it with:
+//   DEVELOPMENT_TEAM = <your 10-character team ID>
+//   PRODUCT_BUNDLE_IDENTIFIER = <your unique bundle ID>
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.windowsios
+#include? "Signing.local.xcconfig"

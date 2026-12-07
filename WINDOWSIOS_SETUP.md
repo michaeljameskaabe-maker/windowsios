@@ -1,7 +1,7 @@
 # Windows 11 on iPhone Duo — Setup Log & Runbook
 
 **Sessions:** 2026-12-05 to 12-06 · **Mac:** `~/Developer/WindowsiOS` (clone of [ammaarreshi/WindowsiOS](https://github.com/ammaarreshi/WindowsiOS) @ `0071d69`)
-**Phone:** iPhone Duo (`iPhone19,4`, iOS 27.2.1, 512 GB) · UDID `YOUR-IPHONE-UDID` · CoreDevice `YOUR-COREDEVICE-ID`
+**Phone:** iPhone Duo (`iPhone19,4`, iOS 27.2.1, 512 GB) · UDID `$WINIOS_UDID` · CoreDevice `(looked up automatically)`
 **Toolchain:** macOS 27.2.1, Xcode 27.2, Homebrew
 
 ---
@@ -10,7 +10,7 @@
 
 | | Status |
 |---|---|
-| App | **Windows 11** (`com.example.windowsios`) installed on the phone, signed with your free Apple ID (team `YOURTEAMID`) |
+| App | **Windows 11** (`$WINIOS_BUNDLE_ID`) installed on the phone, signed with your free Apple ID (team `$WINIOS_TEAM_ID`) |
 | Windows | Windows 11 Pro ARM64, **build 26300**, from your ISO. Boots to the desktop on the phone: 4 vCPUs, 4,608 MB RAM, JIT on |
 | Account | Local admin **Mike**, no password, logs in automatically. Computer name `IPHONE-DUO`, time zone Eastern |
 | Internet | Works. NetKVM VirtIO driver installed; tested on the Mac with HTTPS to microsoft.com → `200` |
@@ -24,6 +24,16 @@
 
 ---
 
+## Local configuration (not in git)
+
+Personal values stay out of the repository:
+- **`local.env`** (copy `local.env.example`): `WINIOS_UDID`, `WINIOS_TEAM_ID`, `WINIOS_BUNDLE_ID`, `STIKDEBUG_BUNDLE_ID`, `STIKDEBUG_DIR`. The helper scripts read it; run `source local.env` before using the commands below.
+- **`ios/Signing.local.xcconfig`**: `DEVELOPMENT_TEAM = …` and `PRODUCT_BUNDLE_IDENTIFIER = …`, included by `ios/Signing.xcconfig`, so Xcode signs with your account.
+
+Both are listed in `.gitignore`.
+
+---
+
 ## Handy commands
 
 Run these from `~/Developer/WindowsiOS` on the Mac, with the phone unlocked and either plugged in or paired over Wi-Fi.
@@ -31,7 +41,7 @@ Run these from `~/Developer/WindowsiOS` on the Mac, with the phone unlocked and 
 ### Start Windows on the phone
 **Tap the "Windows 11" icon.** About 3 s later StikDebug asks to **enable JIT and run a script** for WindowsiOS. Tap **Enable**, switch back, and Windows boots by itself. **LocalDevVPN must be on.** If StikDebug can't help (VPN off, pairing broken), the Mac attaches by itself after 45 s while the phone is on its Wi-Fi or cable. To start it from the Mac directly:
 ```bash
-./scripts/launch_on_duo.sh YOUR-IPHONE-UDID com.example.windowsios
+./scripts/launch_on_duo.sh $WINIOS_UDID $WINIOS_BUNDLE_ID
 ```
 
 ### Mac auto-attach (fallback JIT)
@@ -44,16 +54,16 @@ GRACE=10 scripts/auto_attach_jit.sh                                         # ru
 
 ### See what the phone is doing
 ```bash
-xcrun devicectl device copy from --device YOUR-IPHONE-UDID \
-  --domain-type appDataContainer --domain-identifier com.example.windowsios \
+xcrun devicectl device copy from --device $WINIOS_UDID \
+  --domain-type appDataContainer --domain-identifier $WINIOS_BUNDLE_ID \
   --source Documents/boot_status.txt --destination /tmp/boot_status.txt && cat /tmp/boot_status.txt
 ```
 The app saves `Documents/latest_screen.png` as well, but only during the first 240 seconds after boot.
 
 ### Stop the app (prefer shutting Windows down from its Start menu first)
 ```bash
-PID=$(xcrun devicectl device info processes --device YOUR-IPHONE-UDID | awk '/WindowsiOS.app\/WindowsiOS/{print $1}')
-xcrun devicectl device process terminate --device YOUR-IPHONE-UDID --pid $PID
+PID=$(xcrun devicectl device info processes --device $WINIOS_UDID | awk '/WindowsiOS.app\/WindowsiOS/{print $1}')
+xcrun devicectl device process terminate --device $WINIOS_UDID --pid $PID
 ```
 Killing the app while Windows is running is like pulling the power plug. Windows recovers, but the next boot is slower.
 
@@ -61,9 +71,9 @@ Killing the app while Windows is running is like pulling the power plug. Windows
 ```bash
 xcodegen generate --spec ios/project.yml          # only after editing project.yml
 xcodebuild -project ios/WindowsiOS.xcodeproj -scheme WindowsiOS -configuration Release \
-  -destination 'id=YOUR-IPHONE-UDID' -derivedDataPath build/DerivedData \
+  -destination 'id=$WINIOS_UDID' -derivedDataPath build/DerivedData \
   -allowProvisioningUpdates build
-xcrun devicectl device install app --device YOUR-IPHONE-UDID \
+xcrun devicectl device install app --device $WINIOS_UDID \
   build/DerivedData/Build/Products/Release-iphoneos/WindowsiOS.app
 ```
 If you changed C code in `core/`, `host/` or `devices/`, run `make -j8 all ios-lib test-core` first. Then add `clean` before `build`, because Xcode doesn't notice when `libwinvm.a` changes.
@@ -82,10 +92,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.windowsios.refresh
 ### Grow the Windows disk again (example: 256 GB)
 ```bash
 printf '256\n' > work/grow_disk_gb.txt
-xcrun devicectl device copy to --device YOUR-IPHONE-UDID \
-  --domain-type appDataContainer --domain-identifier com.example.windowsios \
+xcrun devicectl device copy to --device $WINIOS_UDID \
+  --domain-type appDataContainer --domain-identifier $WINIOS_BUNDLE_ID \
   --source work/grow_disk_gb.txt --destination Documents/Machines/Win11/grow_disk_gb.txt
-./scripts/launch_on_duo.sh YOUR-IPHONE-UDID com.example.windowsios
+./scripts/launch_on_duo.sh $WINIOS_UDID $WINIOS_BUNDLE_ID
 ```
 Then, in Windows: right-click Start → **Disk Management** → right-click **(C:)** → **Extend Volume** → Next, Next, Finish. The app only ever grows the disk, never shrinks it, and writes the outcome to `Documents/Machines/Win11/grow_disk_result.txt`.
 
@@ -110,7 +120,7 @@ caffeinate -dims /opt/homebrew/bin/python3 scripts/inject_netkvm.py             
 ### 1. Toolchain and build
 - **Homebrew installs:** `xcodegen meson ninja pkg-config llvm lld libslirp wimlib qemu`. `qemu` supplies the EDK2 UEFI firmware; `wimlib` reads the Windows images.
 - **Dependencies and engine:** `scripts/build_ios_deps.sh` cross-compiled libffi, glib and libslirp for iOS. `make -j8 all ios-lib test-core` built `build/winvm` (Mac runner), `build/hvsparse` and `build/ios/libwinvm.a`, and the core JIT/MMU tests passed with **0 failures**.
-- **Signing:** `ios/project.yml` was switched from the author's manual signing to **automatic signing** with your team `YOURTEAMID` and bundle ID `com.example.windowsios`.
+- **Signing:** `ios/project.yml` was switched from the author's manual signing to **automatic signing** with your team `$WINIOS_TEAM_ID` and bundle ID `$WINIOS_BUNDLE_ID`.
 - **Install:** generated the Xcode project, built the signed app and installed it with `devicectl`. You trusted the developer certificate in Settings → General → VPN & Device Management.
 
 ### 2. Windows image from your ISO
@@ -165,7 +175,7 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 - **Why it hung:** opened from the icon, the app showed "Waiting for TXM JIT" forever. iOS 26/27 TXM only allows JIT while a debugger is attached (`CS_DEBUGGED`), which no app setting can change. "Enable JIT" opens `stikjit://enable-jit…`, meant for StikDebug, which wasn't installed, and the app checked for a debugger only once.
 - **App patch (`VMViewModel.swift`):** a 1-second watcher. When any debugger is attached it runs the JIT handshake and boots Windows. It asks StikDebug by itself about 3 s after launch, and says so plainly when StikDebug is missing.
 - **Mac fallback (`scripts/auto_attach_jit.sh` + LaunchAgent `local.windowsios.autojit`):** every 15 s, if the app is open and has been waiting at least 45 s, it attaches LLDB and runs `_lldb_txm_jit.py`. Tested by opening the app with no debugger: attached at 18:12:39, JIT on at 18:14:02, desktop at 157 s.
-- **StikDebug on the phone:** built from `~/Developer/StikDebug` as `com.example.stikdebug` under your team. The App Group entitlement was removed, because free teams can't register App Groups; it only affects icon and favourites caches. You installed **LocalDevVPN** from the App Store and paired on the phone (StikDebug → Settings → Pair a Device). It runs on the phone itself, so it works on any network. **Verified:** Windows booted from the icon.
+- **StikDebug on the phone:** built from `~/Developer/StikDebug` as `$STIKDEBUG_BUNDLE_ID` under your team. The App Group entitlement was removed, because free teams can't register App Groups; it only affects icon and favourites caches. You installed **LocalDevVPN** from the App Store and paired on the phone (StikDebug → Settings → Pair a Device). It runs on the phone itself, so it works on any network. **Verified:** Windows booted from the icon.
 - **Signing:** `refresh_signing.sh` now keeps both apps signed (WindowsiOS until Dec 12, StikDebug until Dec 13 as of this session).
 
 ### 11. Microsoft Store downloads
@@ -182,7 +192,7 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 
 | File | Change |
 |---|---|
-| `ios/project.yml` | Automatic signing, team `YOURTEAMID`, bundle `com.example.windowsios`, app icon `AppIcon` |
+| `ios/project.yml` | Automatic signing, team `$WINIOS_TEAM_ID`, bundle `$WINIOS_BUNDLE_ID`, app icon `AppIcon` |
 | `ios/Sources/Assets.xcassets` | **New.** App icon set (Default, Dark, Tinted; 1024 × 1024) |
 | `scripts/winsrc.py` | **New.** ESD/ISO media abstraction |
 | `scripts/provision_windows_arm64.py` | Uses `winsrc`, 9.6 GB installer disk, account Mike |

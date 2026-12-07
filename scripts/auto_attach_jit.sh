@@ -16,8 +16,10 @@
 set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-UDID="YOUR-IPHONE-UDID"
-BUNDLE_ID="com.example.windowsios"
+# Personal values (UDID, team, bundle IDs) come from the gitignored local.env; see local.env.example.
+[ -f "$ROOT/local.env" ] && . "$ROOT/local.env"
+UDID="${WINIOS_UDID:?set WINIOS_UDID in local.env}"
+BUNDLE_ID="${WINIOS_BUNDLE_ID:?set WINIOS_BUNDLE_ID in local.env}"
 LOG="$HOME/Library/Logs/WindowsiOS-autojit.log"
 LOCK="$HOME/Library/Application Support/WindowsiOS-refresh/autojit.lock"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
