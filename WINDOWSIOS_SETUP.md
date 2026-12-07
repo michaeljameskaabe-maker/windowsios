@@ -20,7 +20,7 @@
 | Apps | **Microsoft Store and winget installs work.** Delivery Optimization is back on, in HTTP-only mode with no peer-to-peer. Signed in with your Microsoft account |
 | Signing | Free profiles last 7 days, for both WindowsiOS and StikDebug. A Mac LaunchAgent refreshes both automatically (see **Signing refresh**) |
 | Slimming | 34 background services disabled (Defender, Windows Update, Search, telemetry, Xbox). The 25 preinstalled apps were **not** removed |
-| Git | Local branch **`iphone-duo-setup`** (not pushed); `main` is upstream as cloned |
+| Git | Published on your fork [michaeljameskaabe-maker/windowsios](https://github.com/michaeljameskaabe-maker/windowsios) (`main` and `iphone-duo-setup`). General fixes offered upstream as [ammaarreshi/WindowsiOS PR #11](https://github.com/ammaarreshi/WindowsiOS/pull/11) |
 
 ---
 
@@ -185,6 +185,24 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
 - **Pipeline fix:** `optimize_windows_lite.py` keeps `DoSvc` (Automatic, delayed) and adds `DODownloadMode=0` (HTTP from Microsoft, no peer-to-peer). `opt_hive_arm64.c` no longer disables it, and `build/opt_hive_arm64.exe` was rebuilt. `wuauserv`, `UsoSvc` and `WaaSMedicSvc` stay off.
 - **Phone fix (you ran it in Terminal (Admin)):** `sc.exe config DoSvc start= delayed-auto; reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization /v DODownloadMode /t REG_DWORD /d 0 /f; Start-Service DoSvc`. **Verified:** Store installs work.
 - **Note:** the Mac's stored `work/windows11_lite.img` still has `DoSvc` disabled. Rebuild with the scripts, rather than repacking that file, before copying a new image to the phone.
+
+### 12. Published to GitHub
+- **Personal values out of git:** your UDID, team ID and bundle IDs moved into the gitignored `local.env` and `ios/Signing.local.xcconfig`. The LaunchAgents were renamed `local.windowsios.refresh` and `local.windowsios.autojit`. The branch history was rewritten so those values aren't in old commits either; checked, 0 matches.
+- **Your fork:** [michaeljameskaabe-maker/windowsios](https://github.com/michaeljameskaabe-maker/windowsios). Branch [`iphone-duo-setup`](https://github.com/michaeljameskaabe-maker/windowsios/tree/iphone-duo-setup) has been pushed, and `main` was fast-forwarded to the same commit, so the fork's front page shows this work.
+- **Upstream pull request:** [ammaarreshi/WindowsiOS #11](https://github.com/ammaarreshi/WindowsiOS/pull/11), open with no conflicts. Five focused commits:
+  1. Provisioning: installing from an ISO, the NetKVM step, the Delivery Optimization fix, and a `make win-tools` build rule.
+  2. The PL031 local-time clock.
+  3. The `launch_on_duo.sh` device lookup.
+  4. Booting from the icon.
+  5. Disk growth.
+
+  Your signing, bundle IDs, account name, icon, helper agents and this runbook were left out. The PR branch `upstream-fixes` is a worktree at `~/Developer/WindowsiOS-upstream`. Remove it after the PR closes with `git worktree remove ../WindowsiOS-upstream`.
+
+```bash
+git push                                   # update the iphone-duo-setup branch on your fork
+git push fork iphone-duo-setup:main        # also update the fork's front page (main)
+gh pr view 11 --repo ammaarreshi/WindowsiOS --comments   # check the PR status and review comments
+```
 
 ---
 
