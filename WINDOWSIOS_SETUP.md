@@ -197,6 +197,7 @@ The repo expected a 24H2 `.esd` file. You had `~/Downloads/Windows11_Client_arm6
   5. Disk growth.
 
   Your signing, bundle IDs, account name, icon, helper agents and this runbook were left out. The PR branch `upstream-fixes` is a worktree at `~/Developer/WindowsiOS-upstream`. Remove it after the PR closes with `git worktree remove ../WindowsiOS-upstream`.
+- **Scheduled check:** a one-time cloud routine runs on **Mon Dec 7, 2026 at 9:00 AM EST**. It reads the PR's reviews, comments and merge status through GitHub's public API (read-only: it never comments or pushes) and emails a summary of anything new to your Gmail. [View or change the routine](https://claude.ai/code/routines/trig_01SGviN7tztswGLjywnvRyXx). To check by hand anytime, run the `gh pr view` command below.
 
 ```bash
 git push                                   # update the iphone-duo-setup branch on your fork
