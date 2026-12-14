@@ -10,7 +10,9 @@
 #   2. Checks the iPhone is reachable (cable or Wi-Fi pairing) - otherwise tries next time.
 #   3. Checks the app is NOT running - reinstalling WindowsiOS would kill the Windows VM without a
 #      clean shutdown - otherwise tries next time.
-#   4. Rebuilds with -allowProvisioningUpdates (Xcode fetches a fresh 7-day profile), installs over
+#   4. Sets aside the Mac's cached profile for that app (Xcode reuses a cached profile until it
+#      expires, so without this it never fetches a new one early), rebuilds with
+#      -allowProvisioningUpdates (Xcode fetches a fresh 7-day profile), installs over
 #      the existing app (its Documents folder - Windows disk, StikDebug pairing file - is kept),
 #      verifies the new expiry, records it, and posts a macOS notification.
 # Warns by notification when < 2 days remain and it still hasn't been able to refresh.
@@ -40,6 +42,33 @@ profile_expiry_epoch() {  # $1 = .app ; prints the embedded profile's Expiration
     raw=$(security cms -D -i "$1/embedded.mobileprovision" 2>/dev/null | plutil -extract ExpirationDate raw -o - - 2>/dev/null) || return 1
     date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$raw" +%s 2>/dev/null
 }
+PROFILE_DIRS=("$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles")
+# Move the cached profiles whose application-identifier is exactly TEAM.<bundle id> into $2,
+# so the next -allowProvisioningUpdates build has to fetch a new one. Prints how many it moved.
+stash_profiles() {  # $1 = bundle id, $2 = stash dir
+    local d f appid n=0
+    mkdir -p "$2"
+    for d in "${PROFILE_DIRS[@]}"; do
+        [ -d "$d" ] || continue
+        for f in "$d"/*.mobileprovision "$d"/*.provisionprofile; do
+            [ -f "$f" ] || continue
+            appid=$(security cms -D -i "$f" 2>/dev/null | plutil -extract Entitlements.application-identifier raw -o - - 2>/dev/null) || continue
+            [ "$appid" = "$TEAM.$1" ] || continue
+            mkdir -p "$2/$(basename "$d")" && mv "$f" "$2/$(basename "$d")/" && n=$((n + 1))
+        done
+    done
+    echo "$n"
+}
+# Put stashed profiles back (after a failed build), never overwriting a profile Xcode just fetched.
+restore_profiles() {  # $1 = stash dir
+    local d f
+    for d in "${PROFILE_DIRS[@]}"; do
+        [ -d "$1/$(basename "$d")" ] || continue
+        mkdir -p "$d"
+        for f in "$1/$(basename "$d")"/*; do [ -f "$f" ] && mv -n "$f" "$d/"; done
+    done
+    rm -rf "$1"
+}
 phone_reachable() { xcrun devicectl list devices 2>/dev/null | grep "$UDID" | grep -qiE "connected|available"; }
 app_running()     { xcrun devicectl device info processes --device "$UDID" 2>/dev/null | grep -q "$1"; }
 
@@ -53,10 +82,10 @@ build_stikdebug() {   # local clone; App Group entitlement removed (free teams c
         DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="${STIKDEBUG_BUNDLE_ID:?set STIKDEBUG_BUNDLE_ID in local.env}" CODE_SIGN_STYLE=Automatic build
 }
 
-# refresh <label> <state-file> <process-pattern> <build-function> <.app path> <running-hint>
+# refresh <label> <state-file> <process-pattern> <build-function> <.app path> <running-hint> <bundle id>
 refresh() {
-    local label=$1 state="$STATE_DIR/$2" proc=$3 build=$4 app=$5 hint=$6
-    local now exp left newexp
+    local label=$1 state="$STATE_DIR/$2" proc=$3 build=$4 app=$5 hint=$6 bundle=$7
+    local now exp left newexp stash moved
     now=$(date +%s); exp=$(cat "$state" 2>/dev/null || echo 0); left=$(( (exp - now) / 3600 ))
     if [ -z "${FORCE:-}" ] && [ "$exp" -gt $(( now + REFRESH_DAYS * 86400 )) ]; then return 0; fi
     log "[$label] check: installed profile expires $(date -r "$exp" '+%a %b %d %H:%M' 2>/dev/null || echo unknown) (${left}h left)"
@@ -66,13 +95,17 @@ refresh() {
     if app_running "$proc"; then log "[$label] skip: $hint"; return 0; fi
     if [ -n "${DRY_RUN:-}" ]; then log "[$label] dry run: would rebuild and reinstall now"; return 0; fi
 
-    log "[$label] refresh: building"
+    stash="$STATE_DIR/stash-$label-$now"
+    moved=$(stash_profiles "$bundle" "$stash")
+    log "[$label] refresh: set aside $moved cached profile(s) for $bundle; building"
     if ! $build >> "$LOG" 2>&1; then
-        log "[$label] FAILED: xcodebuild (is your Apple ID still signed in to Xcode?)"
+        restore_profiles "$stash"
+        log "[$label] FAILED: xcodebuild (is your Apple ID still signed in to Xcode?); cached profiles restored"
         notify "$label refresh failed: build error. See ~/Library/Logs/WindowsiOS-refresh.log"; return 1
     fi
+    rm -rf "$stash"
     newexp=$(profile_expiry_epoch "$app") || { log "[$label] FAILED: could not read new profile expiry"; return 1; }
-    if [ "$newexp" -le $(( now + 5 * 86400 )) ]; then
+    if [ "$newexp" -le $(( now + 5 * 86400 )) ] || [ "$newexp" -le "$exp" ]; then
         log "[$label] FAILED: built profile expires $(date -r "$newexp") - not a fresh profile"
         notify "$label refresh failed: no fresh profile"; return 1
     fi
@@ -88,11 +121,13 @@ rc=0
 if [ "${ONLY:-windowsios}" = windowsios ] || [ -z "${ONLY:-}" ]; then
     refresh "WindowsiOS" installed_profile_expiry "WindowsiOS.app/WindowsiOS" build_windowsios \
         "$ROOT/build/DerivedData/Build/Products/Release-iphoneos/WindowsiOS.app" \
-        "Windows app is running on the phone (shut Windows down and close the app to allow refresh)" || rc=1
+        "Windows app is running on the phone (shut Windows down and close the app to allow refresh)" \
+        "${WINIOS_BUNDLE_ID:?set WINIOS_BUNDLE_ID in local.env}" || rc=1
 fi
 if [ -d "$STIK" ] && { [ "${ONLY:-stikdebug}" = stikdebug ] || [ -z "${ONLY:-}" ]; }; then
     refresh "StikDebug" stikdebug_profile_expiry "StikDebug.app/StikDebug" build_stikdebug \
         "$STIK/build/DerivedData/Build/Products/Release-iphoneos/StikDebug.app" \
-        "StikDebug is open on the phone (close it to allow refresh)" || rc=1
+        "StikDebug is open on the phone (close it to allow refresh)" \
+        "${STIKDEBUG_BUNDLE_ID:?set STIKDEBUG_BUNDLE_ID in local.env}" || rc=1
 fi
 exit $rc
